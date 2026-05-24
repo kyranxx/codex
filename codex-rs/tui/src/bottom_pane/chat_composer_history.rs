@@ -123,6 +123,7 @@ pub(crate) struct ChatComposerHistory {
     /// Current cursor within the combined (persistent + local) history. `None`
     /// indicates the user is *not* currently browsing history.
     history_cursor: Option<isize>,
+    pending_navigation_direction: Option<HistorySearchDirection>,
 
     /// The text that was last inserted into the composer as a result of
     /// history navigation. Used to decide if further Up/Down presses should be
@@ -224,6 +225,7 @@ impl ChatComposerHistory {
             local_history: Vec::new(),
             fetched_history: HashMap::new(),
             history_cursor: None,
+            pending_navigation_direction: None,
             last_history_text: None,
             search: None,
         }
@@ -241,6 +243,7 @@ impl ChatComposerHistory {
         self.fetched_history.clear();
         self.local_history.clear();
         self.history_cursor = None;
+        self.pending_navigation_direction = None;
         self.last_history_text = None;
         self.search = None;
     }
@@ -260,6 +263,7 @@ impl ChatComposerHistory {
             return;
         }
         self.history_cursor = None;
+        self.pending_navigation_direction = None;
         self.last_history_text = None;
         self.search = None;
 
@@ -278,6 +282,7 @@ impl ChatComposerHistory {
     /// influence later Up/Down recall.
     pub fn reset_navigation(&mut self) {
         self.history_cursor = None;
+        self.pending_navigation_direction = None;
         self.last_history_text = None;
         self.search = None;
     }
@@ -340,7 +345,11 @@ impl ChatComposerHistory {
         };
 
         self.history_cursor = Some(next_idx);
-        self.populate_history_at_index(next_idx as usize, app_event_tx)
+        self.populate_history_at_index(
+            next_idx as usize,
+            HistorySearchDirection::Older,
+            app_event_tx,
+        )
     }
 
     /// Handles Down by moving toward newer entries or clearing the composer past the newest entry.
@@ -364,11 +373,16 @@ impl ChatComposerHistory {
         match next_idx_opt {
             Some(idx) => {
                 self.history_cursor = Some(idx);
-                self.populate_history_at_index(idx as usize, app_event_tx)
+                self.populate_history_at_index(
+                    idx as usize,
+                    HistorySearchDirection::Newer,
+                    app_event_tx,
+                )
             }
             None => {
                 // Past newest – clear and exit browsing mode.
                 self.history_cursor = None;
+                self.pending_navigation_direction = None;
                 self.last_history_text = None;
                 Some(HistoryEntry::new(String::new()))
             }
@@ -428,9 +442,22 @@ impl ChatComposerHistory {
         }
 
         if self.history_cursor == Some(offset as isize) {
+            let direction = self.pending_navigation_direction.take();
             let Some(entry) = entry else {
                 return HistoryEntryResponse::Ignored;
             };
+            if self.persistent_entry_duplicates_local(&entry)
+                && let Some(direction) = direction
+            {
+                let Some(offset) = self.next_history_offset(offset, direction) else {
+                    return HistoryEntryResponse::Ignored;
+                };
+                self.history_cursor = Some(offset as isize);
+                return self
+                    .populate_history_at_index(offset, direction, app_event_tx)
+                    .map(HistoryEntryResponse::Found)
+                    .unwrap_or(HistoryEntryResponse::Ignored);
+            }
             self.last_history_text = Some(entry.text.clone());
             return HistoryEntryResponse::Found(entry);
         }
@@ -708,29 +735,61 @@ impl ChatComposerHistory {
     fn populate_history_at_index(
         &mut self,
         global_idx: usize,
+        direction: HistorySearchDirection,
         app_event_tx: &AppEventSender,
     ) -> Option<HistoryEntry> {
-        if global_idx >= self.persistent_entry_count {
-            // Local entry.
-            if let Some(entry) = self
-                .local_history
-                .get(global_idx - self.persistent_entry_count)
-                .cloned()
-            {
+        let mut global_idx = global_idx;
+        loop {
+            if let Some(entry) = self.entry_at_cached_offset(global_idx) {
+                if global_idx < self.persistent_entry_count
+                    && self.persistent_entry_duplicates_local(&entry)
+                {
+                    let Some(next_idx) = self.next_history_offset(global_idx, direction) else {
+                        self.pending_navigation_direction = None;
+                        return None;
+                    };
+                    self.history_cursor = Some(next_idx as isize);
+                    global_idx = next_idx;
+                    continue;
+                }
+                self.pending_navigation_direction = None;
                 self.last_history_text = Some(entry.text.clone());
                 return Some(entry);
             }
-        } else if let Some(entry) = self.fetched_history.get(&global_idx).cloned() {
-            self.last_history_text = Some(entry.text.clone());
-            return Some(entry);
-        } else if let (Some(thread_id), Some(log_id)) = (self.thread_id, self.persistent_log_id) {
-            app_event_tx.send(AppEvent::LookupMessageHistoryEntry {
-                thread_id,
-                offset: global_idx,
-                log_id,
-            });
+
+            if global_idx >= self.persistent_entry_count {
+                return None;
+            }
+
+            if let (Some(thread_id), Some(log_id)) = (self.thread_id, self.persistent_log_id) {
+                self.pending_navigation_direction = Some(direction);
+                app_event_tx.send(AppEvent::LookupMessageHistoryEntry {
+                    thread_id,
+                    offset: global_idx,
+                    log_id,
+                });
+            }
+            return None;
         }
-        None
+    }
+
+    fn next_history_offset(
+        &self,
+        offset: usize,
+        direction: HistorySearchDirection,
+    ) -> Option<usize> {
+        match direction {
+            HistorySearchDirection::Older => offset.checked_sub(1),
+            HistorySearchDirection::Newer => offset
+                .checked_add(1)
+                .filter(|next| *next < self.total_entries()),
+        }
+    }
+
+    fn persistent_entry_duplicates_local(&self, entry: &HistoryEntry) -> bool {
+        self.local_history
+            .iter()
+            .any(|local_entry| local_entry.text == entry.text)
     }
 }
 

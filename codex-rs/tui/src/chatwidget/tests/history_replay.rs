@@ -1,4 +1,5 @@
 use super::*;
+use crate::app_event::HistoryLookupResponse;
 use codex_app_server_protocol::NetworkAccess;
 use codex_app_server_protocol::SandboxPolicy;
 use codex_protocol::models::ManagedFileSystemPermissions;
@@ -72,6 +73,78 @@ async fn resumed_initial_messages_render_history() {
         text_blob.contains("assistant reply"),
         "expected replayed agent message",
     );
+}
+
+#[tokio::test]
+async fn replayed_user_messages_seed_composer_history() {
+    let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.bottom_pane.set_history_metadata(
+        ThreadId::new(),
+        /*log_id*/ 1,
+        /*entry_count*/ 3,
+    );
+    let skill_path = PathBuf::from("/tmp/demo/SKILL.md");
+
+    replay_user_message_inputs(
+        &mut chat,
+        "user-1",
+        vec![
+            AppServerUserInput::Text {
+                text: "use $demo".to_string(),
+                text_elements: Vec::new(),
+            },
+            AppServerUserInput::Skill {
+                name: "demo".to_string(),
+                path: skill_path.clone(),
+            },
+        ],
+        ReplayKind::ResumeInitialMessages,
+    );
+    replay_user_message_text(
+        &mut chat,
+        "user-2",
+        "second prompt",
+        ReplayKind::ResumeInitialMessages,
+    );
+    drain_insert_history(&mut rx);
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(chat.bottom_pane.composer_text(), "second prompt");
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(chat.bottom_pane.composer_text(), "use $demo");
+    assert_eq!(
+        chat.bottom_pane.take_mention_bindings(),
+        vec![MentionBinding {
+            mention: "demo".to_string(),
+            path: skill_path.to_string_lossy().into_owned(),
+        }]
+    );
+
+    let mut next_lookup_offset = || {
+        let AppEvent::LookupMessageHistoryEntry { offset, .. } =
+            rx.try_recv().expect("expected lookup")
+        else {
+            panic!("unexpected event variant");
+        };
+        offset
+    };
+    let response = |offset, entry: &str| HistoryLookupResponse {
+        offset,
+        log_id: 1,
+        entry: Some(entry.to_string()),
+    };
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(next_lookup_offset(), 2);
+    chat.handle_history_entry_response(response(2, "second prompt"));
+
+    assert_eq!(next_lookup_offset(), 1);
+    chat.handle_history_entry_response(response(1, "use $demo"));
+
+    assert_eq!(next_lookup_offset(), 0);
+    chat.handle_history_entry_response(response(0, "/rename smoke-1"));
+    assert_eq!(chat.bottom_pane.composer_text(), "/rename smoke-1");
 }
 
 #[tokio::test]
