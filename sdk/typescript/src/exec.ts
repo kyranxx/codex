@@ -181,6 +181,7 @@ export class CodexExec {
     const child = spawn(this.executablePath, commandArgs, {
       env,
       signal: args.signal,
+      windowsHide: true,
     });
 
     let spawnError: unknown | null = null;

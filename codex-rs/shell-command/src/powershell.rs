@@ -1,12 +1,16 @@
 use std::path::PathBuf;
 
 use codex_utils_absolute_path::AbsolutePathBuf;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use crate::command_safety::try_parse_powershell_ast_commands;
 use crate::shell_detect::ShellType;
 use crate::shell_detect::detect_shell_type;
 
 const POWERSHELL_FLAGS: &[&str] = &["-nologo", "-noprofile", "-command", "-c"];
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// Prefixed command for powershell shell calls to force UTF-8 console output.
 pub const UTF8_OUTPUT_PREFIX: &str = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\n";
@@ -97,19 +101,19 @@ pub fn try_find_powershell_executable_blocking() -> Option<AbsolutePathBuf> {
 /// has installed pwsh.exe, it may not be available in the system PATH, in which
 /// case we attempt to locate it via other means.
 pub fn try_find_pwsh_executable_blocking() -> Option<AbsolutePathBuf> {
-    if let Some(ps_home) = std::process::Command::new("cmd")
-        .args(["/C", "pwsh", "-NoProfile", "-Command", "$PSHOME"])
-        .output()
-        .ok()
-        .and_then(|out| {
-            if !out.status.success() {
-                return None;
-            }
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let trimmed = stdout.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        })
-    {
+    let mut command = std::process::Command::new("cmd");
+    command.args(["/C", "pwsh", "-NoProfile", "-Command", "$PSHOME"]);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+
+    if let Some(ps_home) = command.output().ok().and_then(|out| {
+        if !out.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let trimmed = stdout.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }) {
         let candidate = AbsolutePathBuf::resolve_path_against_base("pwsh.exe", &ps_home);
 
         if is_powershellish_executable_available(candidate.as_path()) {
@@ -142,8 +146,12 @@ fn try_find_powershellish_executable_in_path(candidates: &[&str]) -> Option<Abso
 
 fn is_powershellish_executable_available(powershell_or_pwsh_exe: &std::path::Path) -> bool {
     // This test works for both powershell.exe and pwsh.exe.
-    std::process::Command::new(powershell_or_pwsh_exe)
-        .args(["-NoLogo", "-NoProfile", "-Command", "Write-Output ok"])
+    let mut command = std::process::Command::new(powershell_or_pwsh_exe);
+    command.args(["-NoLogo", "-NoProfile", "-Command", "Write-Output ok"]);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+
+    command
         .output()
         .map(|output| output.status.success())
         .unwrap_or(false)

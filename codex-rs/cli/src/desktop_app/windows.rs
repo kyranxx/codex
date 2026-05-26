@@ -6,6 +6,7 @@ use tokio::process::Command;
 const CODEX_WINDOWS_INSTALLER_URL: &str =
     "https://get.microsoft.com/installer/download/9PLM9XGG6VKS?cid=website_cta_psi";
 const CODEX_MICROSOFT_STORE_WEB_URL: &str = "https://apps.microsoft.com/detail/9plm9xgg6vks";
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 pub async fn run_windows_app_open_or_install(
     workspace: PathBuf,
@@ -36,10 +37,13 @@ pub async fn run_windows_app_open_or_install(
 }
 
 async fn find_codex_app_id() -> anyhow::Result<Option<String>> {
-    let output = Command::new("powershell.exe")
+    let mut command = Command::new("powershell.exe");
+    command
         .arg("-NoProfile")
         .arg("-Command")
         .arg("Get-StartApps -Name 'Codex' | Select-Object -First 1 -ExpandProperty AppID")
+        .creation_flags(CREATE_NO_WINDOW);
+    let output = command
         .output()
         .await
         .context("failed to invoke `powershell.exe`")?;
@@ -62,11 +66,14 @@ async fn open_installed_codex_app(app_id: &str) -> anyhow::Result<()> {
 }
 
 async fn open_url(url: &str) -> anyhow::Result<()> {
-    let status = Command::new("powershell.exe")
+    let mut command = Command::new("powershell.exe");
+    command
         .arg("-NoProfile")
         .arg("-Command")
         .arg("& { param($target) Start-Process -FilePath $target }")
         .arg(url)
+        .creation_flags(CREATE_NO_WINDOW);
+    let status = command
         .status()
         .await
         .with_context(|| format!("failed to open {url}"))?;

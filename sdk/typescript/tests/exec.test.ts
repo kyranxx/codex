@@ -130,6 +130,7 @@ describe("CodexExec", () => {
       const spawnOptions = spawnMock.mock.calls[0]?.[2] as child_process.SpawnOptions | undefined;
       const spawnEnv = spawnOptions?.env as Record<string, string> | undefined;
       expect(spawnEnv).toBeDefined();
+      expect(spawnOptions?.windowsHide).toBe(true);
       if (!spawnEnv || !commandArgs) {
         throw new Error("Spawn args missing");
       }
