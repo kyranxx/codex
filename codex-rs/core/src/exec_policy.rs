@@ -24,6 +24,8 @@ use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemSandboxKind;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
+use codex_sandboxing::CompileFilesystemPermissionsContext;
+use codex_sandboxing::compile_filesystem_permissions;
 use codex_shell_command::is_dangerous_command::command_might_be_dangerous;
 use codex_shell_command::is_safe_command::is_known_safe_command;
 use thiserror::Error;
@@ -754,15 +756,32 @@ fn profile_is_managed_read_only(
     file_system_sandbox_policy: &FileSystemSandboxPolicy,
     sandbox_cwd: &Path,
 ) -> bool {
-    matches!(permission_profile, PermissionProfile::Managed { .. })
-        && matches!(
+    if !matches!(permission_profile, PermissionProfile::Managed { .. })
+        || !matches!(
             file_system_sandbox_policy.kind,
             FileSystemSandboxKind::Restricted
         )
-        && !file_system_sandbox_policy.has_full_disk_write_access()
-        && file_system_sandbox_policy
-            .get_writable_roots_with_cwd(sandbox_cwd)
-            .is_empty()
+    {
+        return false;
+    }
+    let Ok(permission_profile_cwd) = AbsolutePathBuf::from_absolute_path(sandbox_cwd) else {
+        return true;
+    };
+    let effective_permission_profile = PermissionProfile::from_runtime_permissions_with_enforcement(
+        permission_profile.enforcement(),
+        file_system_sandbox_policy,
+        permission_profile.network_sandbox_policy(),
+    );
+    let Ok(compiled_filesystem_permissions) = compile_filesystem_permissions(
+        &effective_permission_profile,
+        CompileFilesystemPermissionsContext {
+            permission_profile_cwd: &permission_profile_cwd,
+        },
+    ) else {
+        return true;
+    };
+    !compiled_filesystem_permissions.has_full_disk_write_access()
+        && compiled_filesystem_permissions.writable_roots.is_empty()
 }
 
 fn default_policy_path(codex_home: &Path) -> PathBuf {

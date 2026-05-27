@@ -271,7 +271,7 @@ async fn effective_patch_permissions(
     (
         Vec<AbsolutePathBuf>,
         crate::tools::handlers::EffectiveAdditionalPermissions,
-        codex_protocol::permissions::FileSystemSandboxPolicy,
+        CompiledFilesystemPermissions,
     ),
     FunctionCallError,
 > {
@@ -282,7 +282,6 @@ async fn effective_patch_permissions(
     );
     let effective_permission_profile =
         effective_permission_profile(&turn.permission_profile(), granted_permissions.as_ref());
-    let file_system_sandbox_policy = effective_permission_profile.file_system_sandbox_policy();
     let compiled_filesystem_permissions = compile_filesystem_permissions(
         &effective_permission_profile,
         CompileFilesystemPermissionsContext {
@@ -305,7 +304,7 @@ async fn effective_patch_permissions(
     Ok((
         file_paths,
         effective_additional_permissions,
-        file_system_sandbox_policy,
+        compiled_filesystem_permissions,
     ))
 }
 
@@ -364,11 +363,15 @@ impl ToolExecutor<ToolInvocation> for ApplyPatchHandler {
             .await
         {
             codex_apply_patch::MaybeApplyPatchVerified::Body(changes) => {
-                let (file_paths, effective_additional_permissions, file_system_sandbox_policy) =
+                let (file_paths, effective_additional_permissions, compiled_filesystem_permissions) =
                     effective_patch_permissions(session.as_ref(), turn.as_ref(), &changes, &cwd)
                         .await?;
-                match apply_patch::apply_patch(turn.as_ref(), &file_system_sandbox_policy, changes)
-                    .await
+                match apply_patch::apply_patch(
+                    turn.as_ref(),
+                    &compiled_filesystem_permissions,
+                    changes,
+                )
+                .await
                 {
                     InternalApplyPatchInvocation::Output(item) => {
                         let content = item?;
@@ -517,9 +520,9 @@ pub(crate) async fn intercept_apply_patch(
         .await
     {
         codex_apply_patch::MaybeApplyPatchVerified::Body(changes) => {
-            let (approval_keys, effective_additional_permissions, file_system_sandbox_policy) =
+            let (approval_keys, effective_additional_permissions, compiled_filesystem_permissions) =
                 effective_patch_permissions(session.as_ref(), turn.as_ref(), &changes, cwd).await?;
-            match apply_patch::apply_patch(turn.as_ref(), &file_system_sandbox_policy, changes)
+            match apply_patch::apply_patch(turn.as_ref(), &compiled_filesystem_permissions, changes)
                 .await
             {
                 InternalApplyPatchInvocation::Output(item) => {
