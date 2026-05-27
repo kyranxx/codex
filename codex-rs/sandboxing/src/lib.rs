@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 mod bwrap;
+mod compiled_filesystem_permissions;
 pub mod landlock;
 mod manager;
 pub mod policy_transforms;
@@ -10,6 +11,12 @@ pub mod seatbelt;
 pub use bwrap::find_system_bwrap_in_path;
 #[cfg(target_os = "linux")]
 pub use bwrap::system_bwrap_warning;
+pub use compiled_filesystem_permissions::CompileFilesystemPermissionsContext;
+pub use compiled_filesystem_permissions::CompileFilesystemPermissionsError;
+pub use compiled_filesystem_permissions::CompiledFilesystemAccess;
+pub use compiled_filesystem_permissions::CompiledFilesystemPermissions;
+pub use compiled_filesystem_permissions::ValidatedDenyGlob;
+pub use compiled_filesystem_permissions::compile_filesystem_permissions;
 pub use manager::SandboxCommand;
 pub use manager::SandboxExecRequest;
 pub use manager::SandboxManager;
